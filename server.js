@@ -28,8 +28,13 @@ function broadcast(room, msg, except) {
     if (p.ws !== except && p.ws.readyState === 1) p.ws.send(data);
   }
 }
+// Names are shown to everyone at the table: keep them short and free of HTML characters.
+function cleanName(s, fallback) {
+  const v = String(s || "").replace(/[<>&"'`]/g, "").replace(/\s+/g, " ").trim().slice(0, 12);
+  return v || fallback;
+}
 function roster(room) {
-  return room.players.map(p => ({ seat: p.seat, name: p.name }));
+  return room.players.map(p => ({ seat: p.seat, name: p.name, avatar: p.avatar }));
 }
 
 const server = http.createServer((req, res) => {
@@ -64,7 +69,7 @@ wss.on("connection", (ws) => {
       if (ws.room) return send(ws, { t: "error", text: "Zaten bir masadasın." });
       let code;
       do { code = Math.random().toString(36).slice(2, 6).toUpperCase(); } while (code.length < 4 || rooms.has(code));
-      const room = { code, players: [{ ws, seat: 0, name: String(msg.name || "Kurucu").slice(0, 24) }], host: ws };
+      const room = { code, players: [{ ws, seat: 0, name: cleanName(msg.name, "Kurucu"), avatar: cleanName(msg.avatar, "") }], host: ws };
       rooms.set(code, room);
       ws.room = code;
       ws.seat = 0;
@@ -76,7 +81,7 @@ wss.on("connection", (ws) => {
       if (!room) return send(ws, { t: "error", text: "Oda yok." });
       if (room.players.length >= 4) return send(ws, { t: "error", text: "Masa dolu." });
       const seat = [0, 1, 2, 3].find(n => !room.players.some(p => p.seat === n));
-      room.players.push({ ws, seat, name: String(msg.name || "Oyuncu").slice(0, 24) });
+      room.players.push({ ws, seat, name: cleanName(msg.name, "Oyuncu"), avatar: cleanName(msg.avatar, "") });
       ws.room = room.code;
       ws.seat = seat;
       send(ws, { t: "room", code: room.code, seat, host: false, players: roster(room) });

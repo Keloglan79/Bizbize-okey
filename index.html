@@ -43,7 +43,13 @@
   }
   h1 em { font-style: normal; color: var(--gold); }
   .sub { opacity: .7; font-size: 13px; letter-spacing: .12em; text-transform: uppercase; }
-  .top-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .top-actions { display: flex; gap: 8px; flex-wrap: nowrap; }
+  /* Tek satırlık üst bölüm: küçük logo + Kurallar, Puanlar, Çık */
+  header { padding: 6px 14px; gap: 10px; flex-wrap: nowrap; min-height: 0; }
+  header .brand { align-items: center; gap: 6px; white-space: nowrap; min-width: 0; }
+  header h1 { font-size: 20px; line-height: 1; margin: 0; }
+  header .sub { font-size: 10px; letter-spacing: .1em; }
+  header .top-actions button { padding: 5px 12px; font-size: 13px; min-height: 30px; line-height: 1; }
   button {
     background: #fffdf8;
     color: #1d3144; border: 1px solid rgba(79,159,212,.35);
@@ -172,7 +178,8 @@
   .tile.selected { outline: 2px solid #fff; transform: translateY(-6px); }
   #log { text-align: center; min-height: 24px; margin: 10px 0 4px; color: #2f7a52; font-size: 15px; }
   .istaka { margin-top: 8px; }
-  .istaka-bar { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+  .istaka-bar { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+  #turnLabel { margin-top: 8px; text-align: center; font-size: 14px; font-weight: 600; }
   #rack { display: grid; gap: 4px; width: 100%; }
   .rack-row { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 3px; }
   .slot { min-height: 46px; border-radius: 6px; background: rgba(255,255,255,.55); border: 1px dashed rgba(36,48,40,.18); }
@@ -211,7 +218,8 @@
     header { padding: 8px 10px 2px; gap: 6px; }
     h1 { font-size: 20px; letter-spacing: .04em; }
     .sub { display: none; }
-    .top-actions button { padding: 8px 10px; font-size: 12px; min-height: 36px; }
+    .top-actions button { padding: 5px 9px; font-size: 12px; min-height: 30px; }
+    header h1 { font-size: 17px; }
     #table { padding: 4px 8px 16px; }
     .board { border-width: 7px; border-radius: 16px; padding: 8px; }
     .square {
@@ -293,6 +301,18 @@
   }
   .cast button:hover { transform: translateY(-2px); outline: 2px solid var(--gold); }
   .cast .who { font-size: 18px; font-weight: 750; }
+  /* Avatar seçimi: yalnızca fotoğraflar, ortalanmış */
+  #cast { grid-template-columns: repeat(5, 1fr); gap: 10px; }
+  #cast button { display: flex; align-items: center; justify-content: center; padding: 10px; }
+  @media (max-width: 800px) { #cast { grid-template-columns: repeat(3, 1fr); gap: 8px; } #cast button { padding: 8px; } }
+  #nameBox { position: fixed; inset: 0; z-index: 20; background: rgba(20, 14, 8, .45); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  #nameBox[hidden] { display: none; }
+  .name-card { background: #fffaf2; border-radius: 18px; padding: 20px 22px; width: min(320px, 100%); text-align: center; box-shadow: 0 18px 50px rgba(0,0,0,.3); }
+  .name-card h3 { margin: 10px 0 12px; font-size: 18px; }
+  .name-card #nameAvatar .avatar { margin: 0 auto; }
+  .name-card input { width: 100%; padding: 12px; font-size: 18px; border-radius: 12px; border: 1px solid #c9ae8c; text-align: center; box-sizing: border-box; }
+  .name-actions { display: flex; gap: 10px; justify-content: center; margin-top: 14px; }
+  .name-actions button { flex: 1; }
   .cast .role { font-size: 12px; opacity: .7; font-weight: 500; }
   .avatar.lg { width: 72px; height: 72px; font-size: 20px; border-radius: 12px; }
   .modal-bg {
@@ -359,9 +379,8 @@
   </div>
   <div class="top-actions">
     <button id="rulesBtn">Kurallar</button>
-    <button id="changeBtn">Oyuncu değiştir</button>
-    <button id="newBtn">Yeni el</button>
     <button id="scoresBtn">Puanlar</button>
+    <button id="exitBtn">Çık</button>
   </div>
 </header>
 <div id="scorePanel" class="score-panel" hidden>
@@ -404,13 +423,12 @@
     <div id="melds"></div>
     <div class="istaka">
       <div class="istaka-bar">
-        <strong id="turnLabel">Istakan</strong>
         <div>
           <span id="okeyButtons">
             <button id="doneDrawBtn">Çekişi<br>bitir</button>
             <button id="openBtn" class="primary">Aç</button>
-            <button id="discardBtn" class="primary" disabled>At</button>
             <button id="finishBtn" class="danger" disabled>Bitir</button>
+            <button id="discardBtn" class="primary" disabled>At</button>
           </span>
           <span id="batakBar" class="bidbar"></span>
           <button id="micBtn" class="mic" type="button" title="Basılı tut, konuş">🎤</button>
@@ -418,6 +436,7 @@
         </div>
       </div>
       <div id="rack"></div>
+      <div id="turnLabel">Istakan</div>
     </div>
   </div>
   <div class="legend">Istakalar kenarların ortasında. Atılan taşlar dört köşede: sağ alt senin, sonra sağ üst, sol üst ve sol alt. Oyun sağa döner. Yalnızca sol alttaki taşı, yani bir önceki oyuncunun son attığını alabilirsin.</div>
@@ -426,8 +445,19 @@
 <div id="picker" class="step-screen">
   <div class="picker-card">
     <h2>Kim oturuyor?</h2>
-    <p>Önce karakterini seç.</p>
+    <p>Avatarını seç.</p>
     <div class="cast" id="cast"></div>
+  </div>
+  <div id="nameBox" hidden>
+    <form class="name-card" id="nameForm" autocomplete="off">
+      <div id="nameAvatar"></div>
+      <h3>Adınızı giriniz</h3>
+      <input id="nameInput" maxlength="10" placeholder="En fazla 10 karakter" autocomplete="off">
+      <div class="name-actions">
+        <button type="button" id="nameCancel">Vazgeç</button>
+        <button type="submit" id="nameOk" class="primary" disabled>Onayla</button>
+      </div>
+    </form>
   </div>
 </div>
 <div id="playScreen" class="step-screen" hidden>
@@ -513,6 +543,9 @@ const CAST = [
   { name: "Eren", color: "#3d6b4f", note: "Erken per kurar" }
 ];
 let NAMES = ["Mustafa", "Demet", "Selin", "Serdar"];
+// Hangi koltukta hangi avatar (karakter) var. Oyuncu kendi adını yazar; botlar kendi adlarıyla oynar.
+let AVATARS = ["Mustafa", "Demet", "Selin", "Serdar"];
+function cleanName(s) { return String(s || "").replace(/[<>&"'`]/g, "").replace(/\s+/g, " ").trim().slice(0, 10); }
 const LOOK = Object.fromEntries(CAST.map(c => [c.name, c]));
 
 const state = {
@@ -650,7 +683,7 @@ function newRound() {
 function hasGosterge(hand) {
   return hand.some(tile => !tile.fake && tile.color === state.indicator.color && tile.num === state.indicator.num);
 }
-function mustafaIndex() { return NAMES.indexOf("Mustafa"); }
+function mustafaIndex() { return AVATARS.indexOf("Mustafa"); }
 function penalize(i, amount) {
   state.scores[i] -= amount;
   const mi = mustafaIndex();
@@ -661,7 +694,7 @@ function applyGostergePenalty() {
   for (let i = 0; i < 4; i++) {
     if (!hasGosterge(state.players[i])) continue;
     penalize(i, 1);
-    const extra = NAMES[i] !== "Mustafa" && mustafaIndex() >= 0 ? " (Mustafa da 1)" : "";
+    const extra = i !== mustafaIndex() && mustafaIndex() >= 0 ? " (" + NAMES[mustafaIndex()] + " da 1)" : "";
     hits.push(NAMES[i] + " −1" + extra);
   }
   return hits;
@@ -715,8 +748,9 @@ function renderSeat(i, active, meta, opened) {
   meta += botTag(i);
   const seat = document.getElementById("seat" + i);
   const name = NAMES[i] || "";
-  if (seat.dataset.name !== name || !seat.querySelector(".avatar")) {
-    seat.innerHTML = `<div class="seat"><div class="seat-head">${avatarHtml(name)}<div><div class="name"></div><div class="meta"></div></div></div></div>`;
+  if (seat.dataset.name !== name || seat.dataset.av !== (AVATARS[i] || "") || !seat.querySelector(".avatar")) {
+    seat.dataset.av = AVATARS[i] || "";
+    seat.innerHTML = `<div class="seat"><div class="seat-head">${avatarHtml(AVATARS[i] || name)}<div><div class="name"></div><div class="meta"></div></div></div></div>`;
     seat.dataset.name = name;
   }
   seat.firstElementChild.className = "seat" + (active ? " active" : "");
@@ -1195,13 +1229,13 @@ function finishRound(winner, result) {
   if (result.pairs) { loss = 4; kind = "7 çift"; }
   if (jokerDiscard) { loss = 4; kind = (result.pairs ? "7 çift ve okey atarak" : "okey atarak"); }
   penalize(winner, loss);
-  const mustafaExtra = NAMES[winner] !== "Mustafa" && mustafaIndex() >= 0 ? 1 : 0;
+  const mustafaExtra = winner !== mustafaIndex() && mustafaIndex() >= 0 ? 1 : 0;
   const finished = state.scores.some(s => s <= 0);
   const groupsHtml = result.groups.map(g => `<div class="group">${g.map(t => tileEl(t).outerHTML).join("")}</div>`).join("");
   showModal(NAMES[winner] + " bitirdi", `
-    <p>${NAMES[winner]}, ${kind} ile bitirdi ve ${loss} puan kaybetti.${mustafaExtra ? " Mustafa, başkası puan kaybettiği için 1 puan daha kaybetti." : ""}</p>
+    <p>${NAMES[winner]}, ${kind} ile bitirdi ve ${loss} puan kaybetti.${mustafaExtra ? " " + NAMES[mustafaIndex()] + ", başkası puan kaybettiği için 1 puan daha kaybetti." : ""}</p>
     <div class="win-grid">${groupsHtml}</div>
-    ${handLine(NAMES.map((n,i)=> ({ n, v: i === winner ? -loss : (n === "Mustafa" && mustafaExtra ? -1 : 0) })))}
+    ${handLine(NAMES.map((n,i)=> ({ n, v: i === winner ? -loss : (i === mustafaIndex() && mustafaExtra ? -1 : 0) })))}
     ${totalListHtml()}
     ${finished ? "<p><strong>Bir puan 0 veya altına indi. Maç bitti. En düşük puan kazanır.</strong></p>" : "<p>Bunu kapatınca yeni el başlar.</p>"}
   `);
@@ -1671,8 +1705,30 @@ function showBatakRules() {
 }
 
 
-document.getElementById("newBtn").onclick = () => { if (!NAMES[0]) return; state.phase = "over"; newRound(); };
-document.getElementById("changeBtn").onclick = () => openPicker();
+// Çık: aktif oyundan çık, oyun seçme ekranına (Okey, 101, Amerikano, Batak) dön.
+document.getElementById("exitBtn").onclick = () => exitToModes();
+function exitToModes() {
+  gen++;                                  // bekleyen bot hamlelerini durdur
+  state.started = false;
+  state.phase = "over";
+  document.getElementById("modal").classList.remove("show");
+  document.getElementById("scorePanel").hidden = true;
+  if (mp.role === "host" || mp.role === "guest") {
+    // Çevrimiçi masadan ayrıl: diğerleri için yerine bot geçer.
+    if (mp.ws) { try { mp.ws.onclose = null; mp.ws.close(); } catch {} }
+    mp.ws = null;
+    Object.keys(rtc.peers).forEach(k => { Promise.resolve(rtc.peers[k]).then(pc => pc && pc.close()).catch(() => {}); delete rtc.peers[k]; });
+    rtc.remote = {};
+    if (rtc.stream) { rtc.stream.getTracks().forEach(t => t.stop()); rtc.stream = null; rtc.mediaP = null; }
+    mp.role = "online"; mp.players = []; mp.code = ""; mp.abs = 0; mp.modal = null;
+    state.onlineHumans = [];
+    const lobby = document.getElementById("lobby"); if (lobby) lobby.hidden = true;
+    document.getElementById("netBox").hidden = false;
+    document.getElementById("roomStatus").textContent = "";
+  }
+  log("Bir oyun seç.");
+  showModes();
+}
 
 const mp = { role: "local", hero: "", seat: 0, abs: 0, code: "", ws: null, names: [], rot: 0, note: null, modal: null, modalSeq: 0, seenModal: 0, noteSeq: 0, seenNote: 0 };
 function mpUrl() {
@@ -1723,7 +1779,7 @@ function mpOn(msg) {
     if (!state.started) renderLobby();
     else if (mp.role === "host") mpSeatsChanged();
   }
-  if (msg.t === "state" && mp.role === "guest") mpApply(msg.state, msg.names);
+  if (msg.t === "state" && mp.role === "guest") mpApply(msg.state, msg.names, msg.avatars);
   if (msg.t === "act" && mp.role === "host") mpHostAct(msg.seat, msg);
   if (msg.t === "signal") onSignal(msg).catch(() => {});
   if (msg.t === "talk") { rtc.talker = msg.talker; if (rtc.stream) rtc.stream.getAudioTracks().forEach(tr => tr.enabled = rtc.talker === mp.abs); setMic(rtc.talker === mp.abs); }
@@ -1741,6 +1797,7 @@ function mpSeatsChanged() {
   (mp.players || []).filter(p => !before.includes(p.seat)).forEach(p => {
     notes.push(p.name + " masaya oturdu ve " + NAMES[p.seat] + " yerine oynuyor.");
     NAMES[p.seat] = p.name;
+    if (p.avatar) AVATARS[p.seat] = p.avatar;
   });
   if (notes.length) log(notes.join(" "));
   // If it is the leaver's turn right now, the bot moves at once.
@@ -1760,6 +1817,7 @@ function rotateState(k) {
   ["players", "discards", "opened", "scores", "openedAt", "taken", "pairClaims"].forEach(f => { if (state[f]) state[f] = rot(state[f]); });
   if (state.claimable) state.claimable = { owner: seat(state.claimable.owner), id: state.claimable.id };
   NAMES = rot(NAMES);
+  AVATARS = rot(AVATARS);
   state.turn = seat(state.turn);
   state.starter = seat(state.starter);
   state.dealer = seat(state.dealer);
@@ -1778,7 +1836,7 @@ function mpSnapshot() {
 }
 function mpBroadcast() {
   if (mp.role !== "host" || mp.rot) return;
-  mpSend({ t: "state", state: mpSnapshot(), names: NAMES });
+  mpSend({ t: "state", state: mpSnapshot(), names: NAMES, avatars: AVATARS });
 }
 // Keep the guest's own tile arrangement when a new table state arrives.
 function syncSlots() {
@@ -1788,7 +1846,7 @@ function syncSlots() {
   state.slots = state.slots.map(id => (id && ids.has(id)) ? id : null);
   hand.forEach(t => { if (!state.slots.includes(t.id)) placeOnRack(t); });
 }
-function mpApply(snap, names) {
+function mpApply(snap, names, avatars) {
   hideSteps();
   const wasMyDraw = state.started && state.turn === 0 && state.phase === "draw";
   const keep = { picked: state.picked || [], selected: state.selected, drawPick: state.drawPick, slots: state.slots };
@@ -1798,6 +1856,7 @@ function mpApply(snap, names) {
   Object.assign(state, snap);
   state.discard = [];
   NAMES = names.slice();
+  AVATARS = (avatars || names).slice();
   rotateState(mp.abs);
   state.slots = keep.slots;
   syncSlots();
@@ -1982,22 +2041,23 @@ function setMic(on) {
 
 document.getElementById("localBtn").onclick = () => { mp.role = "local"; showModes(); };
 document.getElementById("onlineBtn").onclick = () => { mp.role = "online"; showModes(); };
-document.getElementById("hostBtn").onclick = () => mpConnect(() => { mp.role = "host"; mpSend({ t: "create", name: mp.hero || "Kurucu" }); });
+document.getElementById("hostBtn").onclick = () => mpConnect(() => { mp.role = "host"; mpSend({ t: "create", name: mp.hero || "Kurucu", avatar: mp.avatar }); });
 document.getElementById("joinBtn").onclick = () => {
   const code = document.getElementById("roomCode").value.trim();
   if (!code) return document.getElementById("roomStatus").textContent = "Önce masa kodunu yaz.";
-  mpConnect(() => { mp.role = "guest"; mpSend({ t: "join", code, name: mp.hero || "Oyuncu" }); });
+  mpConnect(() => { mp.role = "guest"; mpSend({ t: "join", code, name: mp.hero || "Oyuncu", avatar: mp.avatar }); });
 };
 document.getElementById("startGameBtn").onclick = () => {
   if (mp.role !== "host") return;
   const seated = mp.players || [];
-  const used = new Set(seated.map(p => p.name));
+  const used = new Set(seated.map(p => p.avatar));
   const bots = shuffle(CAST.map(c => c.name).filter(n => !used.has(n)));
-  const names = ["", "", "", ""];
-  seated.forEach(p => { names[p.seat] = p.name; });
+  const names = ["", "", "", ""], avatars = ["", "", "", ""];
+  seated.forEach(p => { names[p.seat] = p.name; avatars[p.seat] = p.avatar || ""; });
   let b = 0;
-  for (let i = 0; i < 4; i++) if (!names[i]) names[i] = bots[b++];
+  for (let i = 0; i < 4; i++) if (!names[i]) { names[i] = bots[b]; avatars[i] = bots[b]; b++; }
   NAMES = names;
+  AVATARS = avatars;
   state.onlineHumans = seated.map(p => p.seat);
   state.scores = state.mode === "duz" ? [20, 20, 20, 20] : [0, 0, 0, 0];
   state.amerikanEl = 0;
@@ -2055,6 +2115,7 @@ function hideSteps() {
 }
 function openPicker() {
   hideSteps();
+  document.getElementById("nameBox").hidden = true;
   const el = document.getElementById("picker");
   el.hidden = false;
   el.classList.remove("hide");
@@ -2080,8 +2141,9 @@ function showRoom() {
   el.classList.remove("hide");
 }
 function seatTable(hero) {
-  const rest = shuffle(CAST.map(c => c.name).filter(n => n !== hero));
+  const rest = shuffle(CAST.map(c => c.name).filter(n => n !== mp.avatar));
   NAMES = [hero, rest[0], rest[1], rest[2]];
+  AVATARS = [mp.avatar, rest[0], rest[1], rest[2]];
   gen++;
   state.onlineHumans = [];
   state.batak = null;
@@ -2099,12 +2161,32 @@ function avatarHtml(name, lg) {
   return src ? `<span class="${cls}"><img src="${src}" alt="${name}"></span>` : `<span class="${cls}">${(name || "?").slice(0,1)}</span>`;
 }
 document.getElementById("cast").innerHTML = CAST.map(c =>
-  `<button type="button" data-name="${c.name}">${avatarHtml(c.name, true)}<span class="who">${c.name}</span><span class="role">${c.note}</span></button>`
+  `<button type="button" data-name="${c.name}" aria-label="Avatar">${avatarHtml(c.name, true)}</button>`
 ).join("");
 document.getElementById("cast").onclick = (e) => {
   const btn = e.target.closest("button");
   if (!btn) return;
-  mp.hero = btn.dataset.name;
+  mp.avatar = btn.dataset.name;
+  document.getElementById("nameAvatar").innerHTML = avatarHtml(mp.avatar, true);
+  const input = document.getElementById("nameInput");
+  let last = "";
+  try { last = localStorage.getItem("bizbize-name") || ""; } catch {}
+  input.value = cleanName(last);
+  document.getElementById("nameOk").disabled = !cleanName(input.value);
+  document.getElementById("nameBox").hidden = false;
+  setTimeout(() => input.focus(), 50);
+};
+document.getElementById("nameInput").oninput = (e) => {
+  document.getElementById("nameOk").disabled = !cleanName(e.target.value);
+};
+document.getElementById("nameCancel").onclick = () => { document.getElementById("nameBox").hidden = true; };
+document.getElementById("nameForm").onsubmit = (e) => {
+  e.preventDefault();
+  const name = cleanName(document.getElementById("nameInput").value);
+  if (!name) return;
+  mp.hero = name;
+  try { localStorage.setItem("bizbize-name", name); } catch {}
+  document.getElementById("nameBox").hidden = true;
   showPlayHow();
 };
 
