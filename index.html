@@ -623,12 +623,8 @@ function newRound() {
     state.ply = 0;
     state.turn = state.starter;
     state.phase = "draw";
-    // Kural: açık taş, başlayanın solundan atılmış sayılır.
-    const openTile = state.wall.pop();
-    openTile.discardPly = -1;
-    state.discards[prevOf(state.starter)].push(openTile);
     rebuildSlots();
-    log(NAMES[state.starter] + " başlıyor. Amerikano " + (state.amerikanEl + 1) + "/11: " + contract().name + ". Gösterge alınana kadar durur. İlk başlayan bedava alabilir.");
+    log(NAMES[state.starter] + " başlıyor. Amerikano " + (state.amerikanEl + 1) + "/11: " + contract().name + ". İlk başlayan ya göstergeyi alır ya da desteden çeker.");
     render();
     if (isBot(state.turn)) later(aiTurn, BOT_WAIT);
     return;
@@ -883,7 +879,7 @@ function renderOkey() {
   }
   const me = NAMES[0] || "Sen";
   document.getElementById("turnLabel").textContent = myTurn
-    ? (state.phase === "draw" ? me + " · ortadan çek ya da soldaki taşı al" : me + " · taşa dokun, yuvaya dokunup kaydır, sonra at")
+    ? (state.phase === "draw" ? me + (state.mode === "amerikan" && state.starter === 0 && state.ply === 0 ? " · göstergeyi al ya da desteden çek" : " · ortadan çek ya da soldaki taşı al") : me + " · taşa dokun, yuvaya dokunup kaydır, sonra at")
     : (state.phase === "over" ? "El bitti" : (NAMES[state.turn] || "Rakip") + " düşünüyor");
 }
 
@@ -1043,11 +1039,16 @@ function amerikanFinishDraw() {
   const pick = ensureDrawPick();
   const left = prevOf(0);
   const hasLeft = pick.seats.includes(left);
-  if (pick.wall === hasLeft) { log("Soldan ya da ortadan birini seç."); return; }
+  // İlk başlayanın ilk çekişi: gösterge, soldan atılmış taş yerine geçer.
+  // Ya göstergeyi alır ya da desteden çeker; ikisini birden alamaz, ceza da yoktur.
+  const starterFirst = state.starter === 0 && state.ply === 0;
+  if (starterFirst) {
+    if (pick.gosterge === pick.wall || pick.seats.length) { log("İlk çekişte ya göstergeyi ya da desteden bir taşı al; ikisi birden olmaz."); return; }
+  } else if (pick.wall === hasLeft) { log("Soldan ya da ortadan birini seç."); return; }
   if (pick.seats.some(s => !takeableTop(s))) { log("Seçtiğin taşlardan biri önceki turda atılmış, alınamaz."); return; }
   if (mpGuest()) return guestAct("finishDraw");
   const extras = pick.seats.filter(s => (s === 1 || s === 2) && state.discards[s].length);
-  const freeG = pick.gosterge && state.starter === 0 && state.ply === 0;
+  const freeG = pick.gosterge && starterFirst;
   const penalties = extras.length + (pick.gosterge && !freeG ? 1 : 0);
   if (hasLeft && !state.discards[left].length) { log("Soldaki taş artık yok."); return; }
   if (state.wall.length < penalties + (pick.wall ? 1 : 0)) { log("Ceza taşları için destede yeter taş yok."); return; }
@@ -2311,10 +2312,11 @@ function showAmerikanRules() {
     <ul>
       <li>11 el sabit sözleşmeyle gider. Başlayan sözleşme seçmez.</li>
       <li>Son el (11. el) düz okeydir: ön şart açılışı yoktur. Bitirmek için atacağın taş dışında elindeki bütün taşlar — kaç taş olursa olsun — seri veya per olarak dizilebilmelidir. Çift sayılmaz.</li>
-      <li>Herkes 14 taş alır. Açık taş, başlayanın solundan atılmış sayılır. Gösterge okey belirlemez.</li>
+      <li>Herkes 14 taş alır. Gösterge okey belirlemez.</li>
       <li>Joker yalnız sahte okeydir ve her taşın yerine geçer.</li>
       <li>Soldan ya da ortadan almak zorunlu. Sağın ve karşının son atığını, önceki oyuncular almadıysa, alabilirsin. Her biri için desteden bir ceza taşı daha gelir.</li>
-      <li>Gösterge alınana kadar durur. Almak diğer çekişleri engellemez. Yalnız ilk başlayan ilk elde bedava alır. Diğer herkes ceza taşı çeker.</li>
+      <li>Gösterge, ilk başlayan için soldan atılmış taş gibidir: ilk başlayan ya göstergeyi alır ya da desteden çeker, ikisini birden alamaz. İlk başlayanın solunda taş olmaz.</li>
+      <li>İlk başlayan göstergeyi almadıysa gösterge alınana kadar ortada durur. Sonraki oyuncular normal çekişlerine ek olarak göstergeyi de alabilir; alan, sağdaki ya da karşıdaki taşı almadaki gibi desteden bir ceza taşı çeker.</li>
       <li>İşlenebilecek taşı atmak +50. Botlar bunu atmamaya çalışır.</li>
       <li>Normal bitiş −50. Okeyle bitişte ödül ve cezalar ikiye katlanır. Çift sözleşmesinde de ikiye katlanır.</li>
       <li>Çift elinde sözleşmeden sonra yalnız per ve seri açılır, çift açılmaz.</li>
@@ -2409,27 +2411,52 @@ function openSelected() {
   render();
 }
 function isPairMeld(meld) { return meld.length === 2; }
+// What a group on the table can be, judged from its real tiles (okeys are flexible).
+function meldShape(meld) {
+  const conc = meld.filter(t => !faceOf(t).joker).map(faceOf);
+  const nums = conc.map(x => x.num), colors = conc.map(x => x.color);
+  const sameNum = conc.length > 0 && nums.every(n => n === nums[0]);
+  const sameColor = conc.length > 0 && colors.every(c => c === colors[0]);
+  return {
+    conc, nums, colors,
+    // per: same number, different colours (a single real tile + okeys could be either)
+    setLike: sameNum && (conc.length === 1 ? meld.length <= 4 : new Set(colors).size === colors.length),
+    // seri: same colour, all numbers different
+    runLike: sameColor && new Set(nums).size === nums.length
+  };
+}
 function canExtend(meld, tile) {
   // Açılmış çiftlere taş eklenemez (1-1'in yanına 2 konup seri yapılamaz).
   if (isPairMeld(meld)) return false;
+  const sh = meldShape(meld);
+  if (!sh.conc.length) return false;
   const f = faceOf(tile);
-  const faces = meld.map(faceOf);
-  const nums = faces.filter(x => !x.joker).map(x => x.num);
-  const colors = faces.filter(x => !x.joker).map(x => x.color);
-  const sameNum = nums.length && nums.every(n => n === nums[0]);
-  const sameColor = colors.length && colors.every(c => c === colors[0]);
-  const setFull = sameNum && !sameColor && colors.length + faces.filter(x => x.joker).length >= 4;
-  if (setFull) return false;
-  if (f.joker) return meld.length < 13;
-  if (sameNum && !sameColor) {
-    return f.num === nums[0] && !colors.includes(f.color) && colors.length + faces.filter(x => x.joker).length < 4;
+  if (f.joker) return (sh.runLike && meld.length < 13) || (sh.setLike && meld.length < 4);
+  const setOk = sh.setLike && meld.length < 4 && f.num === sh.nums[0] && !sh.colors.includes(f.color);
+  let runOk = false;
+  if (sh.runLike && f.color === sh.colors[0] && !sh.nums.includes(f.num) && meld.length < 13) {
+    // The okeys can sit at either end: the new tile fits if all real tiles still fit in one run.
+    const lo = Math.min(f.num, ...sh.nums), hi = Math.max(f.num, ...sh.nums);
+    runOk = hi - lo + 1 <= meld.length + 1;
   }
-  if (sameColor) {
-    if (f.color !== colors[0]) return false;
-    const mn = Math.min(...nums), mx = Math.max(...nums);
-    return f.num === mn - 1 || f.num === mx + 1;
+  return setOk || runOk;
+}
+// Which okey in this group can be replaced by this real tile (null if none).
+// For a seri the okey may stand at either end or in a gap; for a per it may be any missing colour.
+function swapTarget(meld, tile) {
+  const f = faceOf(tile);
+  if (f.joker || f.fake) return null;
+  const jokers = meld.filter(t => faceOf(t).joker);
+  if (!jokers.length) return null;
+  const sh = meldShape(meld);
+  if (!sh.conc.length) return null;
+  if (isPairMeld(meld)) return (f.color === sh.colors[0] && f.num === sh.nums[0]) ? jokers[0] : null;
+  if (sh.setLike && f.num === sh.nums[0] && !sh.colors.includes(f.color)) return jokers[0];
+  if (sh.runLike && f.color === sh.colors[0] && !sh.nums.includes(f.num)) {
+    const lo = Math.min(f.num, ...sh.nums), hi = Math.max(f.num, ...sh.nums);
+    if (hi - lo + 1 <= meld.length) return jokers[0];
   }
-  return false;
+  return null;
 }
 function jokerStandIns(meld) {
   const jokers = meld.filter(t => faceOf(t).joker);
@@ -2457,16 +2484,18 @@ function jokerStandIns(meld) {
     for (let n = Math.min(...nums); n <= Math.max(...nums); n++) if (!used.has(n)) gaps.push(n);
     let ji = 0;
     gaps.forEach(n => { if (jokers[ji]) out.push({ joker: jokers[ji++], color: colors[0], num: n }); });
-    if (ji < jokers.length && Math.min(...nums) > 1) out.push({ joker: jokers[ji++], color: colors[0], num: Math.min(...nums) - 1 });
-    if (ji < jokers.length && Math.max(...nums) < 13) out.push({ joker: jokers[ji], color: colors[0], num: Math.max(...nums) + 1 });
+    let hi = Math.max(...nums), lo = Math.min(...nums);
+    while (ji < jokers.length && hi < 13) out.push({ joker: jokers[ji++], color: colors[0], num: ++hi });
+    while (ji < jokers.length && lo > 1) out.push({ joker: jokers[ji++], color: colors[0], num: --lo });
   }
   return out;
 }
 function swapJoker(player, tile, meld) {
   const f = faceOf(tile);
   if (f.joker || f.fake) return false;
-  const spot = jokerStandIns(meld).find(s => s.color === f.color && s.num === f.num);
-  if (!spot) return false;
+  const target = swapTarget(meld, tile);
+  if (!target) return false;
+  const spot = { joker: target };
   const idx = meld.indexOf(spot.joker);
   if (idx < 0) return false;
   meld[idx] = tile;
@@ -2805,7 +2834,7 @@ function ai101Play(p) {
     // 2) Win back okeys from other players' pers with real tiles.
     state.players[p].slice().forEach(tile => {
       if (faceOf(tile).joker || state.players[p].length <= 1) return;
-      const meld = state.melds.find(m => m.owner !== p && jokerStandIns(m.tiles).some(s => s.color === faceOf(tile).color && s.num === faceOf(tile).num));
+      const meld = state.melds.find(m => m.owner !== p && swapTarget(m.tiles, tile));
       if (meld) swapJoker(p, tile, meld.tiles);
     });
     // 3) Lay down every new per/seri that fits, keeping one tile to discard.
@@ -2911,10 +2940,17 @@ function amerikanWants(p, tile, costly) {
   return amerikanKeep(p, tile, hand.concat([tile])) >= 30;
 }
 function aiAmerikanDraw(p) {
-  if (state.gostergeLive && state.indicator) {
-    const free = p === state.starter && state.ply === 0;
-    if ((free || state.wall.length) && (free || amerikanWants(p, state.indicator, true))) takeGosterge(p);
+  const starterFirst = p === state.starter && state.ply === 0;
+  if (starterFirst) {
+    // Gösterge = soldan atılmış taş: ya onu alır ya desteden çeker.
+    if (state.gostergeLive && state.indicator && amerikanWants(p, state.indicator, false)) takeGosterge(p);
+    else if (state.wall.length) drawFromWall(p);
+    state.phase = "discard";
+    render();
+    later(aiTurn, 500);
+    return;
   }
+  if (state.gostergeLive && state.indicator && state.wall.length && amerikanWants(p, state.indicator, true)) takeGosterge(p);
   const left = takeableTop(prevOf(p));
   if (left && amerikanWants(p, left, false)) takeFromPile(p, prevOf(p));
   else if (state.wall.length) drawFromWall(p);
@@ -2962,7 +2998,7 @@ function aiAmerikanPlay(p) {
     // Take okeys back from other players' groups with real tiles.
     state.players[p].slice().forEach(tile => {
       if (faceOf(tile).joker || state.players[p].length <= 1) return;
-      const meld = state.melds.find(m => m.owner !== p && jokerStandIns(m.tiles).some(s => s.color === faceOf(tile).color && s.num === faceOf(tile).num));
+      const meld = state.melds.find(m => m.owner !== p && swapTarget(m.tiles, tile));
       if (meld) swapJoker(p, tile, meld.tiles);
     });
     // Lay down every per/seri (never pairs after the contract), keeping one tile to discard.
