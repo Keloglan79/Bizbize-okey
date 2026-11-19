@@ -2372,7 +2372,7 @@ function show101Rules() {
       <li>Per: aynı sayı, farklı renk, 3 veya 4 taş. Seri: aynı renkte art arda en az 3 taş. 101'de 12-13-1 seri olmaz.</li>
       <li>Açmak için seçtiğin grupların toplamı en az 101 olmalı. Açtıktan sonra açık pere taş ekleyebilirsin.</li>
       <li>Destedeki son taş çekilip atılınca el biter, kimse bitiremediyse puan değişmez.</li>
-      <li>Açtıktan sonra bir perdeki okeyin yerine kendi gerçek taşını koyup okeyi alabilirsin. Bu yalnız başkasının perinde ve sen açtıysan olur.</li>
+      <li>Açtıktan sonra bir perdeki okeyin yerine kendi gerçek taşını koyup okeyi alabilirsin. Bu, sen açtıysan hem kendi perinde hem başkasının perinde olur.</li>
       <li>Bitirmek için son taşı atıp eli boşaltırsın. Hiç açmadan bitirmek elden bitiştir.</li>
       <li>Biten −101 alır, elden bitiş −202. Açan elinde kalan taşların toplamını yer. Açmayan 101 yer. Düşük puan iyidir.</li>
     </ul>
@@ -2520,7 +2520,8 @@ function addToMeld(index) {
   if (!meld) return;
   if (mpGuest()) return guestAct("add", [index]);
   const tiles = state.picked.map(id => tileById(id)).filter(Boolean);
-  if (tiles.length === 1 && meld.owner !== 0 && swapJoker(0, tiles[0], meld.tiles)) {
+  // Okey, kendi grubunda da başkasının grubunda da uyan gerçek taşla değiştirilebilir.
+  if (tiles.length === 1 && swapJoker(0, tiles[0], meld.tiles)) {
     log("Okeyi gerçek taşınla değiştirdin.");
     render();
     return;
@@ -2834,7 +2835,7 @@ function ai101Play(p) {
     // 2) Win back okeys from other players' pers with real tiles.
     state.players[p].slice().forEach(tile => {
       if (faceOf(tile).joker || state.players[p].length <= 1) return;
-      const meld = state.melds.find(m => m.owner !== p && swapTarget(m.tiles, tile));
+      const meld = state.melds.find(m => swapTarget(m.tiles, tile));
       if (meld) swapJoker(p, tile, meld.tiles);
     });
     // 3) Lay down every new per/seri that fits, keeping one tile to discard.
@@ -2998,7 +2999,7 @@ function aiAmerikanPlay(p) {
     // Take okeys back from other players' groups with real tiles.
     state.players[p].slice().forEach(tile => {
       if (faceOf(tile).joker || state.players[p].length <= 1) return;
-      const meld = state.melds.find(m => m.owner !== p && swapTarget(m.tiles, tile));
+      const meld = state.melds.find(m => swapTarget(m.tiles, tile));
       if (meld) swapJoker(p, tile, meld.tiles);
     });
     // Lay down every per/seri (never pairs after the contract), keeping one tile to discard.
