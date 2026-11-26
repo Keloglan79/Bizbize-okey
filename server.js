@@ -45,6 +45,13 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/plain" });
     return res.end("ok");
   }
+  // Android uygulaması (TWA) için site doğrulama dosyası: .well-known/assetlinks.json
+  if (url === "/.well-known/assetlinks.json") {
+    return fs.readFile(path.join(root, ".well-known", "assetlinks.json"), (err, data) => {
+      if (err) return res.writeHead(404).end("not found");
+      res.writeHead(200, { "Content-Type": "application/json" }).end(data);
+    });
+  }
   const file = path.normalize(path.join(root, url === "/" ? "index.html" : url));
   if (!file.startsWith(root + path.sep)) return res.writeHead(403).end();
   // Only serve the game files, not server.js, package.json or node_modules.
