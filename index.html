@@ -138,6 +138,7 @@
   .d2 { left: 10px; top: 10px; }
   .d3 { left: 10px; bottom: 10px; }
   .discard-slot.legal { outline: 2px dashed var(--gold); border-radius: 10px; }
+  #indicator.claim { outline: 3px solid #4ade80; border-radius: 8px; box-shadow: 0 0 14px rgba(74,222,128,.9); animation: claimPulse .8s ease-in-out infinite alternate; cursor: pointer; }
   .discard-slot.claim { outline: 3px solid #4ade80; border-radius: 10px; box-shadow: 0 0 14px rgba(74,222,128,.9); animation: claimPulse .8s ease-in-out infinite alternate; cursor: pointer; }
   @keyframes claimPulse { from { box-shadow: 0 0 6px rgba(74,222,128,.6); } to { box-shadow: 0 0 18px rgba(74,222,128,1); } }
   .discard-slot.picked, #indicator.picked { outline: 3px solid var(--gold); box-shadow: 0 0 12px rgba(255,214,90,.8); }
@@ -808,7 +809,7 @@ function renderOkey() {
   }
   const ind = document.getElementById("indicator");
   ind.innerHTML = "";
-  ind.className = state.mode === "amerikan" && state.gostergeLive && state.turn === 0 && state.phase === "draw" ? "legal" + ((state.drawPick || {}).gosterge ? " picked" : "") : "";
+  ind.className = state.mode === "amerikan" && state.gostergeLive && state.turn === 0 && state.phase === "draw" ? (gostergeMatch(0) ? "claim" : "legal" + ((state.drawPick || {}).gosterge ? " picked" : "")) : "";
   if (state.indicator && (state.mode !== "amerikan" || state.gostergeLive)) ind.appendChild(tileEl(state.indicator));
   ind.onclick = () => takeGosterge(0);
   document.getElementById("okeyCaption").textContent = state.mode === "amerikan"
@@ -1041,6 +1042,41 @@ function claimPair(q, owner) {
   render();
   return true;
 }
+// Çift ellerinde gösterge de kapılabilir: gösterge, sırası gelen oyuncunun elindeki bir taşın
+// aynısıysa göstergeye dokununca iki taş hemen çift olarak açılır (ceza yok). Oyuncu sonra
+// normal çekişine devam eder (ilk başlayan da desteden çeker).
+function gostergeMatch(p) {
+  if (state.mode !== "amerikan" || !pairContract() || !state.gostergeLive || !state.indicator) return null;
+  if (state.turn !== p || state.phase !== "draw" || state.opened[p] || state.players[p].length < 2) return null;
+  const f = faceOf(state.indicator);
+  if (f.joker) return null;
+  return state.players[p].find(t => { const g = faceOf(t); return !g.joker && g.color === f.color && g.num === f.num; }) || null;
+}
+function claimGosterge(p) {
+  const match = gostergeMatch(p);
+  if (!match) return false;
+  if (p === 0 && mpGuest()) { guestAct("claimG"); return true; }
+  const t = state.indicator;
+  state.indicator = null;
+  state.gostergeLive = false;
+  takeFromHand(p, [match.id]);
+  state.melds.push({ owner: p, tiles: [match, t] });
+  state.pairClaims = state.pairClaims || [0, 0, 0, 0];
+  state.pairClaims[p]++;
+  const left = contract().parts[0][1] - state.pairClaims[p];
+  if (left <= 0) { state.opened[p] = true; state.openedAt[p] = state.ply; }
+  if (p === 0) {
+    const pick = ensureDrawPick();
+    pick.gosterge = false;
+    state.picked = state.picked.filter(id => id !== match.id);
+    if (state.selected === match.id) state.selected = null;
+  }
+  log((p === 0 ? "Göstergeyi çift olarak açtın: " : NAMES[p] + " göstergeyi çift olarak açtı: ") + describe(t) + ". "
+    + (left <= 0 ? "Sözleşme tamamlandı." : "Açmak için kalan çift: " + left + ".")
+    + (p === 0 ? " Şimdi çekişini yap." : ""));
+  render();
+  return true;
+}
 // Bots react a moment after a discard (so a person has time to grab it first).
 function botClaims() {
   const c = state.claimable;
@@ -1100,7 +1136,7 @@ function amerikanFinishDraw() {
   // Ya göstergeyi alır ya da desteden çeker; ikisini birden alamaz, ceza da yoktur.
   const starterFirst = state.starter === 0 && state.ply === 0;
   if (starterFirst) {
-    if (pick.gosterge === pick.wall || pick.seats.length) { log("İlk çekişte ya göstergeyi ya da desteden bir taşı al; ikisi birden olmaz."); return; }
+    if (pick.gosterge === pick.wall || pick.seats.length) { log(state.gostergeLive ? "İlk çekişte ya göstergeyi ya da desteden bir taşı al; ikisi birden olmaz." : "Desteden bir taş çek."); return; }
   } else if (pick.wall === hasLeft) { log("Soldan ya da ortadan birini seç."); return; }
   if (pick.seats.some(s => !takeableTop(s))) { log("Seçtiğin taşlardan biri önceki turda atılmış, alınamaz."); return; }
   if (mpGuest()) return guestAct("finishDraw");
@@ -1141,6 +1177,7 @@ function onDiscardPile(owner) {
 function takeGosterge(player) {
   if (state.mode !== "amerikan" || !state.gostergeLive || !state.indicator) return;
   if (state.phase !== "draw" || state.turn !== player) return;
+  if (claimGosterge(player)) return;
   if (player === 0) {
     const pick = ensureDrawPick();
     pick.gosterge = !pick.gosterge;
@@ -1913,7 +1950,8 @@ const GUEST_ACTIONS = {
   bid: (n) => placeBid(0, n),
   trump: (s) => chooseTrump(s),
   play: (id) => playBatakCard(0, id),
-  claim: (owner) => claimPair(0, owner)
+  claim: (owner) => claimPair(0, owner),
+  claimG: () => claimGosterge(0)
 };
 function mpHostAct(seat, msg) {
   if (!state.started || state.phase === "over" && state.mode !== "batak") return;
@@ -2426,6 +2464,7 @@ function showAmerikanRules() {
       <li>Normal bitiş −50. Okeyle bitişte ödül ve cezalar ikiye katlanır. Çift sözleşmesinde de ikiye katlanır.</li>
       <li>Çift elinde sözleşmeden sonra yalnız per ve seri açılır, çift açılmaz.</li>
       <li>Çift kapma (yalnız çift ellerinde): Atılan taş, elindeki bir taşın aynısıysa (aynı renk, aynı sayı), sıra sende olmasa bile bir sonraki oyuncu almadan önce o taşa dokunursan alırsın. İki taş hemen çift olarak açılır ve senin için gereken çift sayısı bir azalır. Örneğin 3 çift elinde bir kez kaptıysan Aç ile 2 çift, iki kez kaptıysan 1 çift açman yeter; üç kez kaptıysan sözleşmen tamamlanmış olur. Kapılabilecek taş yeşil yanar.</li>
+      <li>Gösterge de bu kurala dahildir: çift elinde sıra sendeyken gösterge elindeki bir taşın aynısıysa göstergeye dokununca iki taş hemen çift olarak açılır, ceza taşı çekilmez. Sonra çekişine normal devam edersin (ilk başlayansan desteden çekersin).</li>
       <li>Açılan taşlar küçükten büyüğe dizilir. Bir satır en fazla 13 taştır. Gruplar arasında bir taş boşluk vardır. Sığmayan per veya seri bütün olarak alt satıra iner.</li>
       <li>İlk turda kimse sözleşme açamaz. Sözleşme ikinci turda açılır. İşleme, ek per ve bitiş üçüncü turda olur.</li>
       <li>Sözleşmeyi açmayan, başkasının perine ekleme yapamaz.</li>
@@ -3045,7 +3084,20 @@ function amerikanWants(p, tile, costly) {
   if (state.opened[p] || duz) return amerikanMeldCount(hand.concat([tile])) > amerikanMeldCount(hand);
   return amerikanKeep(p, tile, hand.concat([tile])) >= 30;
 }
+// Göstergeyi almak bir ceza taşına mal olur (ilk başlayan hariç). Bot göstergeyi ancak gerçekten
+// işine yarıyorsa alır: sözleşmeyi hemen açtırıyorsa, elindeki taşlarla iyi bir ikili/üçlü oluşturuyorsa
+// ya da açtıktan sonra masadaki bir gruba hemen eklenebiliyorsa.
+function botWantsGosterge(p) {
+  const t = state.indicator;
+  if (!t) return false;
+  if (amerikanWants(p, t, true)) return true;
+  if (faceOf(t).joker) return true;
+  const hand = state.players[p];
+  if (state.opened[p]) return tableRound() >= 2 && canAddSomewhere(t);
+  return amerikanKeep(p, t, hand.concat([t])) >= 30;
+}
 function aiAmerikanDraw(p) {
+  claimGosterge(p);                       // çift elinde gösterge elindeki taşın aynısıysa hemen çift aç
   const starterFirst = p === state.starter && state.ply === 0;
   if (starterFirst) {
     // Gösterge = soldan atılmış taş: ya onu alır ya desteden çeker.
@@ -3056,7 +3108,7 @@ function aiAmerikanDraw(p) {
     later(aiTurn, 500);
     return;
   }
-  if (state.gostergeLive && state.indicator && state.wall.length && amerikanWants(p, state.indicator, true)) takeGosterge(p);
+  if (state.gostergeLive && state.indicator && state.wall.length && botWantsGosterge(p)) takeGosterge(p);
   const left = takeableTop(prevOf(p));
   if (left && amerikanWants(p, left, false)) takeFromPile(p, prevOf(p));
   else if (state.wall.length) drawFromWall(p);
