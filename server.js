@@ -6,6 +6,17 @@ const { WebSocketServer } = require("ws");
 const root = __dirname;
 const port = process.env.PORT || 8787;
 const rooms = new Map();
+const crypto = require("crypto");
+const newToken = () => crypto.randomBytes(12).toString("hex");
+// A player whose connection drops (phone locked, app switched) can come back to the same seat
+// with their token. Guests are kept for 10 minutes; the host's table waits 3 minutes.
+const GUEST_GRACE_MS = 10 * 60 * 1000;
+const HOST_GRACE_MS = 3 * 60 * 1000;
+function closeRoom(room, text) {
+  if (text) broadcast(room, { t: "error", text, closed: true });
+  clearTimeout(room.hostTimer);
+  rooms.delete(room.code);
+}
 const types = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -76,23 +87,73 @@ wss.on("connection", (ws) => {
       if (ws.room) return send(ws, { t: "error", text: "Zaten bir masadasın." });
       let code;
       do { code = Math.random().toString(36).slice(2, 6).toUpperCase(); } while (code.length < 4 || rooms.has(code));
-      const room = { code, players: [{ ws, seat: 0, name: cleanName(msg.name, "Kurucu"), avatar: cleanName(msg.avatar, "") }], host: ws };
+      const token = newToken();
+      const room = { code, players: [{ ws, seat: 0, name: cleanName(msg.name, "Kurucu"), avatar: cleanName(msg.avatar, ""), token }], host: ws, hostToken: token, away: new Map() };
       rooms.set(code, room);
       ws.room = code;
       ws.seat = 0;
-      send(ws, { t: "room", code, seat: 0, host: true, players: roster(room) });
+      send(ws, { t: "room", code, seat: 0, host: true, token, players: roster(room) });
     }
     if (msg.t === "join") {
       if (ws.room) return send(ws, { t: "error", text: "Zaten bir masadasın." });
       const room = roomOf(msg.code);
       if (!room) return send(ws, { t: "error", text: "Oda yok." });
       if (room.players.length >= 4) return send(ws, { t: "error", text: "Masa dolu." });
-      const seat = [0, 1, 2, 3].find(n => !room.players.some(p => p.seat === n));
-      room.players.push({ ws, seat, name: cleanName(msg.name, "Oyuncu"), avatar: cleanName(msg.avatar, "") });
+      // Seat 0 stays reserved for the host while the host is reconnecting.
+      const seat = [1, 2, 3].find(n => !room.players.some(p => p.seat === n));
+      if (seat == null) return send(ws, { t: "error", text: "Masa dolu." });
+      const token = newToken();
+      room.players.push({ ws, seat, name: cleanName(msg.name, "Oyuncu"), avatar: cleanName(msg.avatar, ""), token });
       ws.room = room.code;
       ws.seat = seat;
-      send(ws, { t: "room", code: room.code, seat, host: false, players: roster(room) });
+      send(ws, { t: "room", code: room.code, seat, host: false, token, players: roster(room) });
       broadcast(room, { t: "roster", players: roster(room) });
+    }
+    if (msg.t === "ping") return send(ws, { t: "pong" });
+    if (msg.t === "resume") {
+      // Coming back after the connection dropped.
+      const room = roomOf(msg.code);
+      if (!room) return send(ws, { t: "error", text: "Masa artık yok.", resumeFailed: true });
+      const token = String(msg.token || "");
+      let p = room.players.find(x => x.token === token);
+      if (p) {
+        // The old connection may still look alive: replace it quietly.
+        if (p.ws !== ws) { p.ws.replaced = true; try { p.ws.terminate(); } catch {} }
+        p.ws = ws;
+      } else {
+        const back = room.away.get(token);
+        if (!back) return send(ws, { t: "error", text: "Masaya geri dönülemedi.", resumeFailed: true });
+        room.away.delete(token);
+        let seat = back.seat;
+        if (room.players.some(x => x.seat === seat)) seat = [1, 2, 3].find(n => !room.players.some(x => x.seat === n));
+        if (seat == null) return send(ws, { t: "error", text: "Masa dolu.", resumeFailed: true });
+        p = { ws, seat, name: back.name, avatar: back.avatar, token };
+        room.players.push(p);
+      }
+      ws.room = room.code;
+      ws.seat = p.seat;
+      const isHost = token === room.hostToken;
+      if (isHost) {
+        room.host = ws;
+        clearTimeout(room.hostTimer);
+        room.hostTimer = null;
+        broadcast(room, { t: "hostBack" }, ws);
+      }
+      send(ws, { t: "room", code: room.code, seat: p.seat, host: isHost, token, resumed: true, players: roster(room) });
+      broadcast(room, { t: "roster", players: roster(room) }, ws);
+      broadcast(room, { t: "rejoined", seat: p.seat }, ws);
+      return;
+    }
+    if (msg.t === "leave") {
+      // Left on purpose ("Çık"): no waiting.
+      const room = roomOf(ws.room);
+      if (!room) return;
+      ws.leftOnPurpose = true;
+      if (room.host === ws) return closeRoom(room, "Masayı açan oyundan çıktı. Masa kapandı.");
+      room.players = room.players.filter(p => p.ws !== ws);
+      ws.room = null;
+      broadcast(room, { t: "roster", players: roster(room) });
+      return;
     }
     if (msg.t === "state") {
       // Only the host decides the game state.
@@ -103,7 +164,7 @@ wss.on("connection", (ws) => {
     if (msg.t === "act") {
       // Moves go only to the host, who checks and applies them.
       const room = roomOf(ws.room);
-      if (!room || room.host === ws) return;
+      if (!room || room.host === ws || !room.host) return;
       send(room.host, Object.assign({}, msg, { seat: ws.seat }));
     }
     if (msg.t === "signal") {
@@ -125,24 +186,34 @@ wss.on("connection", (ws) => {
     }
   });
   ws.on("close", () => {
+    if (ws.replaced) return;            // this player already came back on a new connection
     const room = roomOf(ws.room);
     if (!room) return;
+    const me = room.players.find(p => p.ws === ws);
     room.players = room.players.filter(p => p.ws !== ws);
+    if (me && !ws.leftOnPurpose) room.away.set(me.token, { seat: me.seat, name: me.name, avatar: me.avatar, until: Date.now() + GUEST_GRACE_MS });
     if (room.talker === ws.seat) {
       room.talker = null;
       broadcast(room, { t: "talk", seat: ws.seat, on: false, talker: null });
     }
     if (room.host === ws) {
-      // The game lives in the host's browser; without the host the table cannot continue.
-      broadcast(room, { t: "error", text: "Masayı açan ayrıldı. Masa kapandı." });
-      rooms.delete(room.code);
+      // The game lives in the host's browser. Wait for the host to come back before closing the table.
+      room.host = null;
+      broadcast(room, { t: "hostAway" });
+      clearTimeout(room.hostTimer);
+      room.hostTimer = setTimeout(() => closeRoom(room, "Masayı açan geri dönmedi. Masa kapandı."), HOST_GRACE_MS);
       return;
     }
-    if (!room.players.length) rooms.delete(room.code);
-    else broadcast(room, { t: "roster", players: roster(room) });
+    if (!room.players.length && !room.host) return;   // host's timer will close it
+    broadcast(room, { t: "roster", players: roster(room) });
   });
 });
 
+// Forget guests who did not come back in time.
+setInterval(() => {
+  const now = Date.now();
+  rooms.forEach(room => room.away.forEach((v, k) => { if (v.until < now) room.away.delete(k); }));
+}, 60000);
 // Phones that lock or lose signal often don't close the connection properly.
 // Ping every 15 s; a connection that doesn't answer is closed, so the host sees the player leave
 // and a bot takes over their hand.

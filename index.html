@@ -111,6 +111,8 @@
   .avatar.live img { display: none; }
   button.mic { width: 46px; height: 34px; padding: 0; border-radius: 999px; font-size: 18px; }
   button.mic.live { background: #d84a4a; color: white; }
+  #camBtn { opacity: .55; }
+  #camBtn.on { opacity: 1; background: #2f9e5b; color: white; }
 
   .seat .name { font-weight: 700; font-size: 14px; line-height: 1.15; text-align: center; }
   .seat .meta { font-size: 11px; opacity: .8; text-align: center; }
@@ -1775,11 +1777,17 @@ function exitToModes() {
   document.getElementById("scorePanel").hidden = true;
   if (mp.role === "host" || mp.role === "guest") {
     // Çevrimiçi masadan ayrıl: diğerleri için yerine bot geçer.
-    if (mp.ws) { try { mp.ws.onclose = null; mp.ws.close(); } catch {} }
+    mpSend({ t: "leave" });
+    mp.token = null;
+    clearTimeout(mp.reconnectTimer); mp.reconnectTimer = null;
+    if (mp.ws) { const w = mp.ws; w.onclose = null; setTimeout(() => { try { w.close(); } catch {} }, 150); }
     mp.ws = null;
-    Object.keys(rtc.peers).forEach(k => { Promise.resolve(rtc.peers[k]).then(pc => pc && pc.close()).catch(() => {}); delete rtc.peers[k]; });
+    Object.keys(rtc.peers).forEach(k => { Promise.resolve(rtc.peers[k]).then(pc => pc && pc.close()).catch(() => {}); delete rtc.peers[k]; delete rtc.senders[k]; });
     rtc.remote = {};
     if (rtc.stream) { rtc.stream.getTracks().forEach(t => t.stop()); rtc.stream = null; rtc.mediaP = null; }
+    if (rtc.camTrack) rtc.camTrack.stop();
+    rtc.camTrack = null; rtc.selfView = null; rtc.senders = {}; rtc.remoteCam = {};
+    setCamButton();
     mp.role = "online"; mp.players = []; mp.code = ""; mp.abs = 0; mp.modal = null;
     state.onlineHumans = [];
     const lobby = document.getElementById("lobby"); if (lobby) lobby.hidden = true;
@@ -1806,12 +1814,85 @@ function mpConnect(done) {
     return;
   }
   status.textContent = "Bağlanıyor…";
-  mp.ws = new WebSocket(mpUrl());
-  mp.ws.onopen = () => { status.textContent = ""; done(); };
-  mp.ws.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch { return; } mpOn(m); };
-  mp.ws.onerror = () => { status.textContent = "Sunucuya bağlanılamadı."; };
-  mp.ws.onclose = () => { if (mp.role !== "local") log("Masa bağlantısı koptu. Sayfayı yenileyip yeniden katıl."); };
+  mp.token = null;
+  mp.retries = 0;
+  const ws = new WebSocket(mpUrl());
+  mp.ws = ws;
+  ws.onopen = () => { status.textContent = ""; done(); };
+  ws.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch { return; } mpOn(m); };
+  ws.onerror = () => { if (!mp.token) status.textContent = "Sunucuya bağlanılamadı."; };
+  ws.onclose = () => { if (mp.ws === ws) mpConnectionLost(); };
 }
+// ---------- Yeniden bağlanma ----------
+// Telefonda başka uygulamaya geçince bağlantı askıya alınabilir ya da kopar. Oyun bunu fark eder,
+// kendiliğinden yeniden bağlanır ve aynı koltuğa geri oturur (masadaki eli o sırada bot oynar).
+function mpInRoom() { return (mp.role === "host" || mp.role === "guest") && mp.code && mp.token; }
+function mpConnectionLost() {
+  if (!mpInRoom()) return;
+  log("Bağlantı koptu, yeniden bağlanılıyor…");
+  mpReconnect();
+}
+function mpReconnect() {
+  if (!mpInRoom() || mp.reconnectTimer) return;
+  const delay = Math.min(10000, 500 * Math.pow(2, mp.retries || 0));
+  mp.reconnectTimer = setTimeout(() => {
+    mp.reconnectTimer = null;
+    if (!mpInRoom()) return;
+    mp.retries = (mp.retries || 0) + 1;
+    if (mp.retries > 40) { log("Bağlantı kurulamadı. Sayfayı yenileyip masa koduyla tekrar katıl."); return; }
+    const ws = new WebSocket(mpUrl());
+    mp.ws = ws;
+    mp.connectStarted = Date.now();
+    ws.onopen = () => mpSend({ t: "resume", code: mp.code, token: mp.token });
+    ws.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch { return; } mpOn(m); };
+    ws.onclose = () => { if (mp.ws === ws) mpReconnect(); };
+    // A connection that does not open within 6 s (no signal, network switch) is dropped and retried.
+    setTimeout(() => {
+      if (mp.ws !== ws || ws.readyState !== 0) return;
+      ws.onclose = null;
+      try { ws.close(); } catch {}
+      mp.ws = null;
+      mpReconnect();
+    }, 6000);
+  }, mp.retries ? delay : 200);
+}
+// Uygulamaya geri dönünce bağlantıyı yokla: cevap gelmezse yeniden bağlan.
+function mpCheckConnection(returning) {
+  if (!mpInRoom()) return;
+  if (returning && mp.ws && mp.ws.readyState === 0) {
+    // A connection attempt started while the app was in the background (no network): start a fresh one.
+    const w = mp.ws; mp.ws = null; w.onclose = null; try { w.close(); } catch {}
+    clearTimeout(mp.reconnectTimer); mp.reconnectTimer = null; mp.retries = 0;
+    return mpReconnect();
+  }
+  if (mp.reconnectTimer) {
+    // Back in the app while a retry is waiting: try again right now.
+    clearTimeout(mp.reconnectTimer);
+    mp.reconnectTimer = null;
+    mp.retries = 0;
+    return mpReconnect();
+  }
+  if (!mp.ws || mp.ws.readyState >= 2) return mpReconnect();
+  if (mp.ws.readyState === 0) {
+    // Stuck while connecting (e.g. it started while the phone had no network): start over.
+    if (Date.now() - (mp.connectStarted || 0) > 6000) { const w = mp.ws; mp.ws = null; w.onclose = null; try { w.close(); } catch {} mpReconnect(); }
+    return;
+  }
+  const sent = Date.now();
+  mpSend({ t: "ping" });
+  setTimeout(() => {
+    if ((mp.lastPong || 0) >= sent || !mpInRoom()) return;
+    const dead = mp.ws;
+    mp.ws = null;
+    try { dead.onclose = null; dead.close(); } catch {}
+    mpConnectionLost();
+  }, 3000);
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") mpCheckConnection(true); });
+window.addEventListener("pageshow", () => mpCheckConnection(true));
+window.addEventListener("online", () => mpCheckConnection(true));
+// Arada bir yokla; böylece sessizce kopan bağlantı da fark edilir.
+setInterval(() => { if (document.visibilityState === "visible") mpCheckConnection(); }, 20000);
 function renderLobby() {
   const box = document.getElementById("lobby");
   if (!box) return;
@@ -1825,10 +1906,37 @@ function renderLobby() {
 }
 function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 function mpOn(msg) {
+  if (msg.t === "pong") { mp.lastPong = Date.now(); return; }
+  if (msg.t === "hostAway") { log("Masayı açanın bağlantısı koptu. Geri dönmesi bekleniyor (en fazla 3 dakika)…"); return; }
+  if (msg.t === "hostBack") { log("Masayı açan geri döndü, oyun devam ediyor."); return; }
+  if (msg.t === "rejoined") {
+    // That player has a new connection: rebuild the video link to them.
+    const s = msg.seat;
+    Promise.resolve(rtc.peers[s]).then(pc => pc && pc.close()).catch(() => {});
+    delete rtc.peers[s];
+    delete rtc.senders[s];
+    delete rtc.remote[s];
+    connectPeer(s).catch(() => {});
+    return;
+  }
+  if (msg.t === "error" && (msg.resumeFailed || msg.closed)) {
+    // The table is gone: stop trying.
+    mp.token = null;
+    clearTimeout(mp.reconnectTimer);
+    mp.reconnectTimer = null;
+  }
   if (msg.t === "error") {
     document.getElementById("roomStatus").textContent = msg.text;
     if (state.started) log(msg.text);
     return;
+  }
+  if (msg.t === "room" && msg.token) mp.token = msg.token;
+  if (msg.t === "room" && msg.resumed) {
+    mp.retries = 0;
+    log("Bağlantı yeniden kuruldu.");
+    // Old video links are dead after a reconnect.
+    Object.keys(rtc.peers).forEach(k => { Promise.resolve(rtc.peers[k]).then(pc => pc && pc.close()).catch(() => {}); delete rtc.peers[k]; delete rtc.senders[k]; });
+    rtc.remote = {};
   }
   if (msg.t === "room" || msg.t === "roster") {
     if (msg.code) mp.code = msg.code;
@@ -1855,7 +1963,7 @@ function mpSeatsChanged() {
   const notes = [];
   before.filter(s => !now.includes(s)).forEach(s => notes.push(NAMES[s] + " masadan ayrıldı; eli bot oynuyor."));
   (mp.players || []).filter(p => !before.includes(p.seat)).forEach(p => {
-    notes.push(p.name + " masaya oturdu ve " + NAMES[p.seat] + " yerine oynuyor.");
+    notes.push(NAMES[p.seat] === p.name ? p.name + " geri döndü." : p.name + " masaya oturdu ve " + NAMES[p.seat] + " yerine oynuyor.");
     NAMES[p.seat] = p.name;
     if (p.avatar) AVATARS[p.seat] = p.avatar;
   });
@@ -1986,7 +2094,7 @@ function mpHostAct(seat, msg) {
   else if (state.phase !== "over") log((NAMES[seat] || "Oyuncu") + " oynadı.");
   render();
 }
-const rtc = { peers: {}, stream: null, mediaP: null, remote: {}, ice: {}, talker: null };
+const rtc = { peers: {}, stream: null, mediaP: null, remote: {}, ice: {}, talker: null, camTrack: null, selfView: null, remoteCam: {}, senders: {} };
 const ICE = { iceServers: [
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:openrelay.metered.ca:80" },
@@ -2002,10 +2110,8 @@ function ensureMedia() {
   if (rtc.stream) return Promise.resolve(rtc.stream);
   if (!rtc.mediaP) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return Promise.reject(new Error("no media"));
-    rtc.mediaP = navigator.mediaDevices.getUserMedia({
-      audio: true,
-      video: { width: { ideal: 854 }, height: { ideal: 480 }, facingMode: "user" }
-    }).then(stream => {
+    // Oyuna girince yalnız (kapalı) mikrofon hazırlanır. Kamera, oyuncu 📷'ye basana kadar açılmaz.
+    rtc.mediaP = navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
       stream.getAudioTracks().forEach(tr => tr.enabled = false);
       rtc.stream = stream;
       return stream;
@@ -2013,26 +2119,35 @@ function ensureMedia() {
   }
   return rtc.mediaP;
 }
-function attachVideo(box, stream, muted) {
+// The <video> element also plays the other player's voice, so it is always attached;
+// the picture is shown only while that player's camera is on.
+function attachVideo(box, stream, muted, showPicture) {
   if (!box || !stream) return;
   let video = box.querySelector("video");
   if (!video) { video = document.createElement("video"); video.autoplay = true; video.playsInline = true; video.setAttribute("playsinline", ""); box.appendChild(video); }
   if (video.srcObject !== stream) { video.srcObject = stream; video.play().catch(() => {}); }
   video.muted = muted;
-  box.classList.add("live");
+  box.classList.toggle("live", !!showPicture);
 }
 function showStream(abs, stream) {
   if (stream) rtc.remote[abs] = stream;
   if (abs === mp.abs) return;
-  attachVideo(seatBox(abs), rtc.remote[abs], false);
+  attachVideo(seatBox(abs), rtc.remote[abs], false, !!rtc.remoteCam[abs]);
 }
 function restickStreams() {
-  const cam = rtc.stream && rtc.stream.getVideoTracks()[0];
-  if (cam && cam.enabled) attachVideo(document.querySelector("#seat0 .avatar"), rtc.stream, true);
+  const mine = document.querySelector("#seat0 .avatar");
+  if (rtc.camTrack) attachVideo(mine, rtc.selfView || (rtc.selfView = new MediaStream([rtc.camTrack])), true, true);
+  else if (mine) mine.classList.remove("live");
   Object.keys(rtc.remote).forEach(seat => {
     seat = Number(seat);
-    if (seat !== mp.abs) attachVideo(seatBox(seat), rtc.remote[seat], false);
+    if (seat !== mp.abs) attachVideo(seatBox(seat), rtc.remote[seat], false, !!rtc.remoteCam[seat]);
   });
+}
+// Tell the others whether my camera is on.
+function sendCamState(seat) {
+  const on = !!rtc.camTrack;
+  if (seat != null) return mpSend({ t: "signal", to: seat, data: { cam: on } });
+  (mp.players || []).forEach(p => { if (p.seat !== mp.abs) mpSend({ t: "signal", to: p.seat, data: { cam: on } }); });
 }
 async function flushIce(pc, seat) {
   const queued = rtc.ice[seat] || [];
@@ -2046,14 +2161,28 @@ function connectPeer(seat) {
     rtc.peers[seat] = (async () => {
       await ensureMedia();
       const pc = new RTCPeerConnection(ICE);
-      rtc.stream.getTracks().forEach(tr => pc.addTrack(tr, rtc.stream));
+      rtc.stream.getAudioTracks().forEach(tr => pc.addTrack(tr, rtc.stream));
+      // A video slot is reserved from the start; the camera is plugged in only when switched on.
+      // The side that makes the offer creates the slot; the other side uses the same slot (see onSignal).
+      if (mp.abs < seat) {
+        const vt = pc.addTransceiver("video", { direction: "sendrecv", streams: [rtc.stream] });
+        rtc.senders[seat] = vt.sender;
+        if (rtc.camTrack) vt.sender.replaceTrack(rtc.camTrack).catch(() => {});
+      }
       pc.onicecandidate = (e) => { if (e.candidate) mpSend({ t: "signal", to: seat, data: { ice: e.candidate } }); };
-      pc.ontrack = (e) => showStream(seat, e.streams[0] || new MediaStream([e.track]));
+      // Collect the other player's voice and picture in one stream.
+      pc.ontrack = (e) => {
+        const st = rtc.remote[seat] || (rtc.remote[seat] = new MediaStream());
+        if (!st.getTracks().includes(e.track)) st.addTrack(e.track);
+        e.track.onended = () => { try { st.removeTrack(e.track); } catch {} };
+        showStream(seat);
+      };
       if (mp.abs < seat) {
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
         mpSend({ t: "signal", to: seat, data: { sdp: pc.localDescription } });
       }
+      sendCamState(seat);
       return pc;
     })();
     rtc.peers[seat].catch(() => { delete rtc.peers[seat]; });
@@ -2061,11 +2190,27 @@ function connectPeer(seat) {
   return rtc.peers[seat];
 }
 async function onSignal(msg) {
+  if (msg.data && typeof msg.data.cam === "boolean") {
+    rtc.remoteCam[msg.from] = msg.data.cam;
+    showStream(msg.from);
+    if (!msg.data.cam) { const box = seatBox(msg.from); if (box) box.classList.remove("live"); }
+    return;
+  }
   const pc = await connectPeer(msg.from);
   if (!pc) return;
   if (msg.data.sdp) {
     await pc.setRemoteDescription(msg.data.sdp);
     await flushIce(pc, msg.from);
+    if (msg.data.sdp.type === "offer" && !rtc.senders[msg.from]) {
+      // Use the video slot from the offer for my own camera too.
+      const t = pc.getTransceivers().find(x => x.receiver && x.receiver.track && x.receiver.track.kind === "video");
+      if (t) {
+        t.direction = "sendrecv";
+        rtc.senders[msg.from] = t.sender;
+        if (t.sender.setStreams) { try { t.sender.setStreams(rtc.stream); } catch {} }
+        if (rtc.camTrack) t.sender.replaceTrack(rtc.camTrack).catch(() => {});
+      }
+    }
     if (msg.data.sdp.type === "offer") {
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
@@ -2084,6 +2229,8 @@ function linkHumans() {
     if (!seats.has(s)) {
       Promise.resolve(rtc.peers[s]).then(pc => pc && pc.close()).catch(() => {});
       delete rtc.peers[s];
+      delete rtc.senders[s];
+    delete rtc.senders[s];
       delete rtc.remote[s];
       const box = seatBox(s);
       if (box) box.classList.remove("live");
@@ -2130,19 +2277,38 @@ document.getElementById("startGameBtn").onclick = () => {
   newRound();
 };
 
+// 📷: kamera her zaman kapalı başlar; yalnız açmak isteyen basar. Tekrar basınca tamamen kapanır.
 const camBtn = document.getElementById("camBtn");
-camBtn.onclick = async () => {
-  try { await ensureMedia(); } catch { return log("Kamera izni yok."); }
-  const track = rtc.stream && rtc.stream.getVideoTracks()[0];
-  if (!track) return;
-  track.enabled = !track.enabled;
-  camBtn.textContent = track.enabled ? "📷" : "🚫";
-  const box = document.querySelector("#seat0 .avatar");
-  if (box) {
-    if (track.enabled) attachVideo(box, rtc.stream, true);
-    else box.classList.remove("live");
-  }
+function setCamButton() {
+  camBtn.classList.toggle("on", !!rtc.camTrack);
+  camBtn.title = rtc.camTrack ? "Kamerayı kapat" : "Kamerayı aç";
+}
+async function cameraOn() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return log("Bu cihazda kamera kullanılamıyor.");
+  try {
+    const cam = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 854 }, height: { ideal: 480 }, facingMode: "user" } });
+    rtc.camTrack = cam.getVideoTracks()[0];
+  } catch { return log("Kamera izni verilmedi."); }
+  rtc.selfView = new MediaStream([rtc.camTrack]);
+  Object.values(rtc.senders).forEach(sn => sn.replaceTrack(rtc.camTrack).catch(() => {}));
+  sendCamState();
+  setCamButton();
+  restickStreams();
+}
+function cameraOff() {
+  if (rtc.camTrack) rtc.camTrack.stop();          // kamera ışığı da söner
+  rtc.camTrack = null;
+  rtc.selfView = null;
+  Object.values(rtc.senders).forEach(sn => sn.replaceTrack(null).catch(() => {}));
+  sendCamState();
+  setCamButton();
+  restickStreams();
+}
+camBtn.onclick = () => {
+  if (mp.role === "local") return log("Kamera yalnız çevrimiçi masada çalışır.");
+  if (rtc.camTrack) cameraOff(); else cameraOn();
 };
+setCamButton();
 const micBtn = document.getElementById("micBtn");
 micBtn.addEventListener("pointerdown", async (e) => {
   e.preventDefault();
