@@ -762,6 +762,7 @@ function render() {
   else renderOkey();
   mpBroadcast();
   restickStreams();
+  scheduleSave();
 }
 // Seats are built once and then only updated, so photos and live video are not recreated each move.
 // Online only: mark seats that a bot is playing (empty seats, or players who left).
@@ -1315,7 +1316,9 @@ function totalListHtml() {
     return `<li><span class="name-chip">${r.n}</span><span style="color:${color}">${r.s}</span></li>`;
   }).join("") + `</ol>`;
 }
+let lastModal = null;
 function showModal(title, html, local) {
+  if (state.phase === "over") lastModal = { title, html };
   document.getElementById("modalTitle").textContent = title;
   document.getElementById("modalBody").innerHTML = html;
   document.getElementById("modal").classList.add("show");
@@ -1325,6 +1328,7 @@ function showModal(title, html, local) {
 function showRules(title, html) { showModal(title, html, true); }
 document.getElementById("modalClose").onclick = () => {
   document.getElementById("modal").classList.remove("show");
+  lastModal = null;
   if (mpGuest()) return;
   if (state.phase === "over") {
     if (state.mode === "duz" && state.scores.some(s => s <= 0)) {
@@ -1525,20 +1529,21 @@ function playBatakCard(p, id) {
     b.lead = w;
     state.turn = w;
     render();
-    later(() => {
-      if (state.mode !== "batak" || !state.batak) return;
-      state.batak.played = (state.batak.played || []).concat(state.batak.trick.map(t => t.card.id));
-      state.batak.trick = [];
-      if (state.batak.hands[0].length === 0) return endBatakRound();
-      render();
-      if (isBot(state.batak.turn)) later(aiBatak, 350);
-    }, 2000);
+    later(finishBatakTrick, 2000);
     return;
   }
   b.turn = (p + 1) % 4;
   state.turn = b.turn;
   render();
   if (isBot(b.turn) && b.phase === "play") later(aiBatak, 450);
+}
+function finishBatakTrick() {
+  if (state.mode !== "batak" || !state.batak || state.batak.trick.length < 4) return;
+  state.batak.played = (state.batak.played || []).concat(state.batak.trick.map(t => t.card.id));
+  state.batak.trick = [];
+  if (state.batak.hands[0].length === 0) return endBatakRound();
+  render();
+  if (isBot(state.batak.turn)) later(aiBatak, 350);
 }
 function chooseTrump(suit) {
   const b = state.batak;
@@ -1770,6 +1775,7 @@ function showBatakRules() {
 // Çık: aktif oyundan çık, oyun seçme ekranına (Okey, 101, Amerikano, Batak) dön.
 document.getElementById("exitBtn").onclick = () => exitToModes();
 function exitToModes() {
+  clearSave();
   gen++;                                  // bekleyen bot hamlelerini durdur
   state.started = false;
   state.phase = "over";
@@ -1924,6 +1930,8 @@ function mpOn(msg) {
     mp.token = null;
     clearTimeout(mp.reconnectTimer);
     mp.reconnectTimer = null;
+    clearSave();
+    if (!state.started) { mp.role = "online"; showModes(); }
   }
   if (msg.t === "error") {
     document.getElementById("roomStatus").textContent = msg.text;
@@ -2318,18 +2326,28 @@ micBtn.addEventListener("pointerdown", async (e) => {
 });
 ["pointerup","pointercancel","pointerleave"].forEach(ev => micBtn.addEventListener(ev, () => { if (mp.role !== "local") mpSend({ t: "talk", on: false }); }));
 
+function freeIntroVideo() {
+  // The intro video is big; once it has played, release it so the phone has more memory for the game.
+  const v = document.getElementById("introVideo");
+  if (!v) return;
+  try { v.pause(); v.removeAttribute("src"); v.load(); } catch {}
+  v.remove();
+}
 function endIntro() {
   const intro = document.getElementById("intro");
   if (intro) intro.classList.add("hide");
+  setTimeout(freeIntroVideo, 800);
+  if (restoredGame) return;
   document.getElementById("picker").classList.remove("start-hidden");
   if (!state.started) openPicker();
 }
+let restoredGame = false;
 const introVideo = document.getElementById("introVideo");
 if (introVideo) {
   document.getElementById("picker").classList.add("start-hidden");
   introVideo.addEventListener("ended", endIntro);
   introVideo.play().catch(() => setTimeout(endIntro, 1200));
-  setTimeout(() => { if (!document.getElementById("intro").classList.contains("hide")) endIntro(); }, 8000);
+  setTimeout(() => { const i = document.getElementById("intro"); if (i && !i.classList.contains("hide")) endIntro(); }, 8000);
 }
 
 function hideSteps() {
@@ -2418,6 +2436,94 @@ document.getElementById("nameForm").onsubmit = (e) => {
 };
 
 openPicker();
+
+// ---------- Oyunu kaydet / kaldığı yerden devam et ----------
+// iPhone (özellikle ana ekrana eklenmiş web uygulaması) arka planda bekleyen sayfayı bellek için kapatabilir.
+// Geri dönünce sayfa baştan açılır. Oyun durumu bu yüzden her hamlede ve arka plana geçerken telefona kaydedilir,
+// sayfa yeniden açılınca kaldığı yerden devam edilir.
+const SAVE_KEY = "bizbize-save-v1";
+let saveTimer = null;
+function saveGame() {
+  try {
+    if (mp.rot || !state.started) return;
+    if (mp.role !== "local" && mp.role !== "host" && mp.role !== "guest") return;
+    if (mp.role !== "local" && !mp.token) return;
+    const data = { v: 1, at: Date.now(), role: mp.role, hero: mp.hero, avatar: mp.avatar };
+    if (mp.role === "guest") {
+      Object.assign(data, { code: mp.code, token: mp.token, abs: mp.abs, slots: state.slots });
+    } else {
+      const st = Object.assign({}, state);
+      delete st.discard;
+      Object.assign(data, { state: st, names: NAMES, avatars: AVATARS, tileSeq, modal: state.phase === "over" ? lastModal : null });
+      if (mp.role === "host") Object.assign(data, { code: mp.code, token: mp.token, players: mp.players || [], modalSeq: mp.modalSeq, noteSeq: mp.noteSeq });
+    }
+    localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+  } catch {}
+}
+function scheduleSave() {
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => { saveTimer = null; saveGame(); }, 700);
+}
+function clearSave() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  try { localStorage.removeItem(SAVE_KEY); } catch {}
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveGame(); });
+window.addEventListener("pagehide", saveGame);
+// After a reload, let the bots carry on where they were.
+function resumeBots() {
+  gen++;
+  if (state.mode === "batak") {
+    const b = state.batak;
+    if (!b) return;
+    if (b.trick && b.trick.length === 4) return later(finishBatakTrick, 1200);
+    if ((b.phase === "bid" || b.phase === "play") && isBot(b.turn)) later(aiBatak, BOT_WAIT);
+    if (b.phase === "trump" && b.bidder != null && isBot(b.bidder)) later(aiBatak, BOT_WAIT);
+    return;
+  }
+  if (state.phase !== "over" && isBot(state.turn)) later(aiTurn, BOT_WAIT);
+}
+function restoreGame() {
+  let data = null;
+  try { data = JSON.parse(localStorage.getItem(SAVE_KEY) || "null"); } catch {}
+  if (!data || data.v !== 1) return false;
+  // How long a saved game is kept: one day alone; online only as long as the server keeps the seat.
+  const maxAge = data.role === "local" ? 24 * 3600e3 : data.role === "host" ? 3 * 60e3 : 10 * 60e3;
+  if (Date.now() - data.at > maxAge) { clearSave(); return false; }
+  restoredGame = true;
+  const intro = document.getElementById("intro");
+  if (intro) intro.classList.add("hide");
+  freeIntroVideo();
+  hideSteps();
+  mp.hero = data.hero || "";
+  mp.avatar = data.avatar || "";
+  if (data.role === "guest") {
+    mp.role = "guest"; mp.code = data.code; mp.token = data.token; mp.abs = data.abs || 0;
+    if (Array.isArray(data.slots)) state.slots = data.slots;
+    log("Masaya geri bağlanılıyor…");
+    mp.retries = 0;
+    mpReconnect();
+    return true;
+  }
+  Object.assign(state, data.state);
+  state.discard = [];
+  state.started = true;
+  NAMES = data.names;
+  AVATARS = data.avatars;
+  if (data.tileSeq) tileSeq = Math.max(tileSeq, data.tileSeq);
+  document.body.classList.toggle("mode-101", state.mode !== "duz");
+  if (data.role === "host") {
+    Object.assign(mp, { role: "host", code: data.code, token: data.token, players: data.players || [], abs: 0, modalSeq: data.modalSeq || 0, noteSeq: data.noteSeq || 0 });
+  } else mp.role = "local";
+  render();
+  if (state.phase === "over" && data.modal) showModal(data.modal.title, data.modal.html, true);
+  resumeBots();
+  if (mp.role === "host") { log("Masaya geri bağlanılıyor…"); mp.retries = 0; mpReconnect(); }
+  else log("Oyun kaldığı yerden devam ediyor.");
+  return true;
+}
+restoreGame();
 
 
 function contract() {
