@@ -9,9 +9,9 @@ const rooms = new Map();
 const crypto = require("crypto");
 const newToken = () => crypto.randomBytes(12).toString("hex");
 // A player whose connection drops (phone locked, app switched) can come back to the same seat
-// with their token. Guests are kept for 10 minutes; the host's table waits 3 minutes.
-const GUEST_GRACE_MS = 10 * 60 * 1000;
-const HOST_GRACE_MS = 3 * 60 * 1000;
+// with their token. Guests and the host both get 15 minutes to come back.
+const GUEST_GRACE_MS = 15 * 60 * 1000;
+const HOST_GRACE_MS = 15 * 60 * 1000;
 function closeRoom(room, text) {
   if (text) broadcast(room, { t: "error", text, closed: true });
   clearTimeout(room.hostTimer);
@@ -44,7 +44,13 @@ function cleanName(s, fallback) {
   const v = String(s || "").replace(/[<>&"'`]/g, "").replace(/\s+/g, " ").trim().slice(0, 12);
   return v || fallback;
 }
-function roster(room) {
+function sendRoster(room, except) {
+  room.players.forEach(p => {
+    if (p.ws !== except) send(p.ws, { t: "roster", players: roster(room, p.ws === room.host) });
+  });
+}
+function roster(room, withTokens) {
+  if (withTokens) return room.players.map(p => ({ seat: p.seat, name: p.name, avatar: p.avatar, token: p.token }));
   return room.players.map(p => ({ seat: p.seat, name: p.name, avatar: p.avatar }));
 }
 
@@ -92,7 +98,7 @@ wss.on("connection", (ws) => {
       rooms.set(code, room);
       ws.room = code;
       ws.seat = 0;
-      send(ws, { t: "room", code, seat: 0, host: true, token, players: roster(room) });
+      send(ws, { t: "room", code, seat: 0, host: true, token, players: roster(room, true) });
     }
     if (msg.t === "join") {
       if (ws.room) return send(ws, { t: "error", text: "Zaten bir masadasın." });
@@ -107,13 +113,14 @@ wss.on("connection", (ws) => {
       ws.room = room.code;
       ws.seat = seat;
       send(ws, { t: "room", code: room.code, seat, host: false, token, players: roster(room) });
-      broadcast(room, { t: "roster", players: roster(room) });
+      sendRoster(room, ws);
     }
     if (msg.t === "ping") return send(ws, { t: "pong" });
     if (msg.t === "resume") {
       // Coming back after the connection dropped.
       const room = roomOf(msg.code);
-      if (!room) return send(ws, { t: "error", text: "Masa artık yok.", resumeFailed: true });
+      // noRoom: the server may have restarted; the host will rebuild the table, guests keep trying.
+      if (!room) return send(ws, { t: "error", text: "Masa sunucuda bulunamadı.", resumeFailed: true, noRoom: true });
       const token = String(msg.token || "");
       let p = room.players.find(x => x.token === token);
       if (p) {
@@ -139,8 +146,8 @@ wss.on("connection", (ws) => {
         room.hostTimer = null;
         broadcast(room, { t: "hostBack" }, ws);
       }
-      send(ws, { t: "room", code: room.code, seat: p.seat, host: isHost, token, resumed: true, players: roster(room) });
-      broadcast(room, { t: "roster", players: roster(room) }, ws);
+      send(ws, { t: "room", code: room.code, seat: p.seat, host: isHost, token, resumed: true, players: roster(room, isHost) });
+      sendRoster(room, ws);
       broadcast(room, { t: "rejoined", seat: p.seat }, ws);
       return;
     }
@@ -152,7 +159,27 @@ wss.on("connection", (ws) => {
       if (room.host === ws) return closeRoom(room, "Masayı açan oyundan çıktı. Masa kapandı.");
       room.players = room.players.filter(p => p.ws !== ws);
       ws.room = null;
-      broadcast(room, { t: "roster", players: roster(room) });
+      sendRoster(room);
+      return;
+    }
+    if (msg.t === "recreate") {
+      // After a server restart (Render can restart free services at any time) the table is gone from
+      // the server, but the game is still on the host's phone. The host rebuilds the table with the
+      // same code, and the guests' seats are kept free for them with their old return tokens.
+      const code = String(msg.code || "").toUpperCase();
+      const token = String(msg.token || "");
+      if (!/^[A-Z0-9]{4,8}$/.test(code) || token.length < 16) return send(ws, { t: "error", text: "Masa yeniden kurulamadı.", resumeFailed: true });
+      if (rooms.has(code)) return send(ws, { t: "error", text: "Bu masa kodu başka bir masada kullanılıyor.", resumeFailed: true });
+      const room = { code, players: [{ ws, seat: 0, name: cleanName(msg.name, "Kurucu"), avatar: cleanName(msg.avatar, ""), token }], host: ws, hostToken: token, away: new Map() };
+      (Array.isArray(msg.guests) ? msg.guests : []).slice(0, 3).forEach(g => {
+        const seat = Number(g.seat);
+        if (![1, 2, 3].includes(seat) || typeof g.token !== "string" || g.token.length < 16) return;
+        room.away.set(g.token, { seat, name: cleanName(g.name, "Oyuncu"), avatar: cleanName(g.avatar, ""), until: Date.now() + GUEST_GRACE_MS });
+      });
+      rooms.set(code, room);
+      ws.room = code;
+      ws.seat = 0;
+      send(ws, { t: "room", code, seat: 0, host: true, token, resumed: true, players: roster(room, true) });
       return;
     }
     if (msg.t === "state") {
@@ -205,7 +232,7 @@ wss.on("connection", (ws) => {
       return;
     }
     if (!room.players.length && !room.host) return;   // host's timer will close it
-    broadcast(room, { t: "roster", players: roster(room) });
+    sendRoster(room);
   });
 });
 

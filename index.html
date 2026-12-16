@@ -1821,7 +1821,9 @@ function mpConnect(done) {
   }
   status.textContent = "Bağlanıyor…";
   mp.token = null;
+  mp.tokens = {};
   mp.retries = 0;
+  mp.lostAt = 0;
   const ws = new WebSocket(mpUrl());
   mp.ws = ws;
   ws.onopen = () => { status.textContent = ""; done(); };
@@ -1833,8 +1835,10 @@ function mpConnect(done) {
 // Telefonda başka uygulamaya geçince bağlantı askıya alınabilir ya da kopar. Oyun bunu fark eder,
 // kendiliğinden yeniden bağlanır ve aynı koltuğa geri oturur (masadaki eli o sırada bot oynar).
 function mpInRoom() { return (mp.role === "host" || mp.role === "guest") && mp.code && mp.token; }
+const RECONNECT_LIMIT_MS = 15 * 60 * 1000;   // 15 dakika
 function mpConnectionLost() {
   if (!mpInRoom()) return;
+  if (!mp.lostAt) mp.lostAt = Date.now();
   log("Bağlantı koptu, yeniden bağlanılıyor…");
   mpReconnect();
 }
@@ -1845,7 +1849,8 @@ function mpReconnect() {
     mp.reconnectTimer = null;
     if (!mpInRoom()) return;
     mp.retries = (mp.retries || 0) + 1;
-    if (mp.retries > 40) { log("Bağlantı kurulamadı. Sayfayı yenileyip masa koduyla tekrar katıl."); return; }
+    if (!mp.lostAt) mp.lostAt = Date.now();
+    if (Date.now() - mp.lostAt > RECONNECT_LIMIT_MS) { log("Bağlantı kurulamadı. Sayfayı yenileyip masa koduyla tekrar katıl."); return; }
     const ws = new WebSocket(mpUrl());
     mp.ws = ws;
     mp.connectStarted = Date.now();
@@ -1913,7 +1918,7 @@ function renderLobby() {
 function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 function mpOn(msg) {
   if (msg.t === "pong") { mp.lastPong = Date.now(); return; }
-  if (msg.t === "hostAway") { log("Masayı açanın bağlantısı koptu. Geri dönmesi bekleniyor (en fazla 3 dakika)…"); return; }
+  if (msg.t === "hostAway") { log("Masayı açanın bağlantısı koptu. Geri dönmesi bekleniyor (en fazla 15 dakika)…"); return; }
   if (msg.t === "hostBack") { log("Masayı açan geri döndü, oyun devam ediyor."); return; }
   if (msg.t === "rejoined") {
     // That player has a new connection: rebuild the video link to them.
@@ -1923,6 +1928,22 @@ function mpOn(msg) {
     delete rtc.senders[s];
     delete rtc.remote[s];
     connectPeer(s).catch(() => {});
+    return;
+  }
+  if (msg.t === "error" && msg.noRoom && mp.token) {
+    if (mp.role === "host") {
+      // Rebuild the table on the server with the same code; the game itself is still here.
+      const guests = Object.entries(mp.tokens || {}).filter(([seat]) => Number(seat) !== 0)
+        .map(([seat, g]) => ({ seat: Number(seat), token: g.token, name: g.name, avatar: g.avatar }));
+      mpSend({ t: "recreate", code: mp.code, token: mp.token, name: mp.hero || NAMES[0], avatar: mp.avatar, guests });
+      log("Sunucu yeniden başlamış, masa yeniden kuruluyor…");
+      return;
+    }
+    // Guest: the host will rebuild the table soon; keep trying.
+    log("Masa yeniden kuruluyor, masayı açan bekleniyor…");
+    const w = mp.ws; mp.ws = null;
+    if (w) { w.onclose = null; try { w.close(); } catch {} }
+    mpReconnect();
     return;
   }
   if (msg.t === "error" && (msg.resumeFailed || msg.closed)) {
@@ -1939,8 +1960,13 @@ function mpOn(msg) {
     return;
   }
   if (msg.t === "room" && msg.token) mp.token = msg.token;
+  if ((msg.t === "room" || msg.t === "roster") && Array.isArray(msg.players)) {
+    mp.tokens = mp.tokens || {};
+    msg.players.forEach(p => { if (p.token) mp.tokens[p.seat] = { token: p.token, name: p.name, avatar: p.avatar }; });
+  }
   if (msg.t === "room" && msg.resumed) {
     mp.retries = 0;
+    mp.lostAt = 0;
     log("Bağlantı yeniden kuruldu.");
     // Old video links are dead after a reconnect.
     Object.keys(rtc.peers).forEach(k => { Promise.resolve(rtc.peers[k]).then(pc => pc && pc.close()).catch(() => {}); delete rtc.peers[k]; delete rtc.senders[k]; });
@@ -2455,7 +2481,7 @@ function saveGame() {
       const st = Object.assign({}, state);
       delete st.discard;
       Object.assign(data, { state: st, names: NAMES, avatars: AVATARS, tileSeq, modal: state.phase === "over" ? lastModal : null });
-      if (mp.role === "host") Object.assign(data, { code: mp.code, token: mp.token, players: mp.players || [], modalSeq: mp.modalSeq, noteSeq: mp.noteSeq });
+      if (mp.role === "host") Object.assign(data, { code: mp.code, token: mp.token, players: mp.players || [], tokens: mp.tokens || {}, modalSeq: mp.modalSeq, noteSeq: mp.noteSeq });
     }
     localStorage.setItem(SAVE_KEY, JSON.stringify(data));
   } catch {}
@@ -2488,8 +2514,8 @@ function restoreGame() {
   let data = null;
   try { data = JSON.parse(localStorage.getItem(SAVE_KEY) || "null"); } catch {}
   if (!data || data.v !== 1) return false;
-  // How long a saved game is kept: one day alone; online only as long as the server keeps the seat.
-  const maxAge = data.role === "local" ? 24 * 3600e3 : data.role === "host" ? 3 * 60e3 : 10 * 60e3;
+  // How long a saved game is kept: one day alone; online 15 minutes, as long as the server keeps the seat.
+  const maxAge = data.role === "local" ? 24 * 3600e3 : 15 * 60e3;
   if (Date.now() - data.at > maxAge) { clearSave(); return false; }
   restoredGame = true;
   const intro = document.getElementById("intro");
@@ -2514,7 +2540,7 @@ function restoreGame() {
   if (data.tileSeq) tileSeq = Math.max(tileSeq, data.tileSeq);
   document.body.classList.toggle("mode-101", state.mode !== "duz");
   if (data.role === "host") {
-    Object.assign(mp, { role: "host", code: data.code, token: data.token, players: data.players || [], abs: 0, modalSeq: data.modalSeq || 0, noteSeq: data.noteSeq || 0 });
+    Object.assign(mp, { role: "host", code: data.code, token: data.token, players: data.players || [], tokens: data.tokens || {}, abs: 0, modalSeq: data.modalSeq || 0, noteSeq: data.noteSeq || 0 });
   } else mp.role = "local";
   render();
   if (state.phase === "over" && data.modal) showModal(data.modal.title, data.modal.html, true);
